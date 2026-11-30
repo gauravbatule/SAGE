@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "sage-architecture"
-version = "6.0.0"
-description = "Brain-Inspired Ultra-Efficient Language Architecture — Harmonic Waves + Hebbian Resonance Memory"
+name = "sage-brain"
+version = "7.0.0"
+description = "Brain-Inspired Ultra-Efficient Language Architecture — Harmonic Waves, Hebbian Resonance Memory, Episodic Buffer"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
@@ -34,7 +34,6 @@ classifiers = [
 ]
 dependencies = [
     "torch>=2.0.0",
-    "tiktoken>=0.5.0",
 ]
 
 [project.optional-dependencies]

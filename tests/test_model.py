@@ -1,10 +1,11 @@
 """
-Test suite for Sage 6.0 architecture.
+Test suite for Sage 7.0 architecture.
 
 Covers: config validation, model instantiation, forward pass, weight tying,
-generation utilities, component-level checks, and v6.0 features (harmonic waves,
+generation utilities, component-level checks, v6.0 features (harmonic waves,
 Hebbian memory, sparse MLP, predictive coding, phase encoding, cognitive routing,
-multi-iteration training, recurrent state).
+multi-iteration training, recurrent state), and v7.0 features (episodic buffer,
+retrieval gate, state seeding, concept buffer).
 """
 
 import pytest
@@ -242,14 +243,16 @@ class TestComponents:
     def test_graph_substrate(self, small_config: SageConfig):
         from sage.graph_store import GraphSubstrate
         graph = GraphSubstrate(small_config)
+        expected = min(small_config.n_nodes, small_config.text_vocab_size + small_config.concept_buffer)
         assert graph.node_embeddings.weight.shape == (
-            small_config.n_nodes, small_config.core_dim,
+            expected, small_config.core_dim,
         )
 
     def test_graph_forward(self, small_config: SageConfig):
         from sage.graph_store import GraphSubstrate
         graph = GraphSubstrate(small_config)
-        ids = torch.randint(0, small_config.n_nodes, (2, 8))
+        max_id = min(small_config.n_nodes, small_config.text_vocab_size + small_config.concept_buffer)
+        ids = torch.randint(0, max_id, (2, 8))
         embs = graph(ids)
         assert embs.shape == (2, 8, small_config.core_dim)
 
@@ -257,7 +260,8 @@ class TestComponents:
         from sage.graph_store import GraphSubstrate
         small_config.normalize_embeddings = True
         graph = GraphSubstrate(small_config)
-        ids = torch.randint(0, small_config.n_nodes, (1, 4))
+        max_id = min(small_config.n_nodes, small_config.text_vocab_size + small_config.concept_buffer)
+        ids = torch.randint(0, max_id, (1, 4))
         embs = graph(ids)
         norms = embs.norm(dim=-1)
         assert torch.allclose(norms, torch.ones_like(norms), atol=1e-5)
@@ -521,7 +525,7 @@ class TestComponents:
 class TestVersion:
     def test_version(self):
         import sage
-        assert sage.__version__ == "6.0.0"
+        assert sage.__version__ == "7.0.0"
 
     def test_exports(self):
         from sage import SageModel, SageConfig, get_config, generate_tokens
@@ -529,3 +533,68 @@ class TestVersion:
         assert SageConfig is not None
         assert get_config is not None
         assert generate_tokens is not None
+
+
+class TestV7Features:
+    def test_episodic_buffer_instantiation(self, small_config: SageConfig):
+        from sage.episodic_buffer import EpisodicBuffer
+        buf = EpisodicBuffer(small_config.core_dim, capacity=32)
+        assert buf is not None
+
+    def test_episodic_buffer_forward(self, small_config: SageConfig):
+        from sage.episodic_buffer import EpisodicBuffer
+        buf = EpisodicBuffer(small_config.core_dim, capacity=32)
+        x = torch.randn(1, 16, small_config.core_dim)
+        out, state = buf(x)
+        assert out.shape == x.shape
+
+    def test_episodic_buffer_step(self, small_config: SageConfig):
+        from sage.episodic_buffer import EpisodicBuffer
+        buf = EpisodicBuffer(small_config.core_dim, capacity=32)
+        x = torch.randn(1, 1, small_config.core_dim)
+        out, state = buf.forward_step(x, None)
+        assert out.shape == x.shape
+        out2, state2 = buf.forward_step(x, state)
+        assert out2.shape == x.shape
+
+    def test_model_has_episodic(self, model: SageModel):
+        assert hasattr(model, "episodic")
+        assert model.episodic is not None
+
+    def test_model_has_retrieval_gate(self, model: SageModel):
+        assert hasattr(model, "retrieval_gate")
+        assert model.retrieval_gate.item() < 0
+
+    def test_forward_returns_core_states(self, model: SageModel, small_config: SageConfig):
+        tokens = torch.randint(0, small_config.text_vocab_size, (1, 8))
+        output = model(tokens)
+        assert "core_states" in output
+
+    def test_forward_step_carries_episodic(self, model: SageModel, small_config: SageConfig):
+        token = torch.randint(0, small_config.text_vocab_size, (1, 1))
+        logits, state = model.forward_step(token, step_idx=0)
+        assert "episodic" in state
+        logits2, state2 = model.forward_step(token, step_idx=1, recurrent_state=state)
+        assert "episodic" in state2
+
+    def test_config_has_episodic_fields(self):
+        config = get_config("alpha")
+        assert hasattr(config, "episodic_capacity")
+        assert hasattr(config, "episodic_enabled")
+        assert hasattr(config, "concept_buffer")
+
+    def test_episodic_disabled(self, small_config: SageConfig):
+        small_config.episodic_enabled = False
+        m = SageModel(small_config)
+        assert m.episodic is None
+        tokens = torch.randint(0, small_config.text_vocab_size, (1, 8))
+        output = m(tokens)
+        assert output["logits"].shape[-1] == small_config.text_vocab_size
+
+    def test_graph_retrieve_by_similarity(self, small_config: SageConfig):
+        from sage.graph_store import GraphSubstrate
+        graph = GraphSubstrate(small_config)
+        query = torch.randn(1, small_config.core_dim)
+        scores, indices = graph.retrieve_by_similarity(query, top_k=4)
+        assert scores.shape[-1] == 4
+        assert indices.shape[-1] == 4
